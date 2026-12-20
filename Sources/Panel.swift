@@ -72,7 +72,7 @@ struct ControlPanel: View {
         HStack(spacing: 12) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 52, height: 52)
             VStack(alignment: .leading, spacing: 4) {
-                Text(s.role == .receiver ? "Mac mini · 接收端" : "MacBook · 发送端").font(.title3.bold())
+                Text(s.role == .receiver ? "接收端" : "发送端").font(.title3.bold())
                 Text(app.paused ? "已暂停共享" : s.status).foregroundStyle(.secondary)
             }
             Spacer()
@@ -103,6 +103,7 @@ struct ControlPanel: View {
                 Divider()
                 HStack {
                     Image(systemName: s.talking ? "mic.fill" : "mic.slash")
+                        .foregroundStyle(s.talking ? Color.red : Color.secondary)
                     ProgressView(value: s.talking ? sqrt(s.peak) : 0).tint(.green)
                         .accessibilityLabel("音频电平")
                     Text(s.talking ? String(format:"%02d:%02d",s.elapsed/60,s.elapsed%60) : "待机")

@@ -131,9 +131,9 @@ final class HotKey {
     private func show(_ detail: String) { alert("MacBook Mic", detail).runModal() }
 
     func welcome() {
-        let a = alert("这台 Mac 用来做什么？", "在 Mac mini 上接收语音，在 MacBook 上共享内建麦克风。两台电脑需要接入同一个局域网。")
-        a.addButton(withTitle: "Mac mini · 接收")
-        a.addButton(withTitle: "MacBook · 发送")
+        let a = alert("这台 Mac 用来做什么？", "在需要语音输入的 Mac 上选择接收，安装 Loopback 并创建虚拟设备。在有内建麦克风的 Mac 上选择发送。两台 Mac 需接入同一局域网。")
+        a.addButton(withTitle: "接收语音")
+        a.addButton(withTitle: "共享麦克风")
         a.addButton(withTitle: "稍后设置")
         switch a.runModal() {
         case .alertFirstButtonReturn: receive()
@@ -147,7 +147,7 @@ final class HotKey {
             let pair = try Pairing()
             try Settings.save(.receiver, pair)
             activate(.receiver, pair)
-            let a = alert("在 MacBook 上完成配对", "打开同一个应用，选择「MacBook · 发送」，粘贴配对码。请只在自己的两台 Mac 间传递此码。也可以稍后从菜单栏复制。")
+            let a = alert("在发送端完成配对", "打开同一个应用，选择「共享麦克风」，粘贴配对码。请只在自己的两台 Mac 间传递此码。也可以稍后从菜单栏复制。")
             a.addButton(withTitle: "复制配对码")
             a.addButton(withTitle: "稍后")
             if a.runModal() == .alertFirstButtonReturn { copyCode() }
@@ -166,7 +166,7 @@ final class HotKey {
     }
 
     @objc private func send() {
-        let a = alert("连接 Mac mini", "粘贴接收端的配对码。配对后，对方可用快捷键或控制面板开启这台 Mac 的内建麦克风，直到停止或达到本机时限。可随时从菜单栏暂停共享。")
+        let a = alert("连接接收端", "粘贴接收端的配对码。配对后，对方可用快捷键或控制面板开启这台 Mac 的内建麦克风，直到停止或达到本机时限。可随时从菜单栏暂停共享。")
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 350, height: 26))
         field.placeholderString = "配对码"
         a.accessoryView = field
@@ -305,11 +305,9 @@ final class HotKey {
 
     private func refresh() {
         let active = session?.talking == true
-        let symbol = active ? "mic.fill" : (session?.connected == true ? "mic" : "mic.slash")
         let title = paused ? "已暂停" : (session?.status ?? "等待设置")
         line.title = title
-        item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        item.button?.contentTintColor = active ? .systemRed : nil
+        item.button?.image = StatusIcon.make(connected: session?.connected == true, active: active, label: title)
         item.button?.title = active ? (session?.role == .sender ? " 共享中" :
             (title == "正在接收语音" ? " 收音中" : " 连接中")) : (paused ? " 暂停" : session?.connected == true ? "" : " 离线")
         item.button?.toolTip = "MacBook Mic · " + title
@@ -345,8 +343,8 @@ final class HotKey {
             _ = add(paused ? "恢复连接" : "暂停并断开", #selector(toggle))
             _ = add("解除配对…", #selector(unpair))
         } else {
-            _ = add("Mac mini · 接收", #selector(receive))
-            _ = add("MacBook · 发送…", #selector(send))
+            _ = add("接收语音", #selector(receive))
+            _ = add("共享麦克风…", #selector(send))
         }
         menu.addItem(.separator())
         _ = add("退出 MacBook Mic", #selector(quit))

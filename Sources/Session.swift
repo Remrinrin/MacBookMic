@@ -152,7 +152,7 @@ final class Session {
             host.stateUpdateHandler = { [weak self, weak host] state in
                 guard let self, let host, self.listener === host else { return }
                 switch state {
-                case .ready: self.status = "等待 MacBook 连接"
+                case .ready: self.status = "等待发送端连接"
                 case .waiting: self.status = "等待本地网络权限或网络恢复"
                 case .failed(let error):
                     self.status = "监听失败 · \(error)"
@@ -178,7 +178,7 @@ final class Session {
             search.stateUpdateHandler = { [weak self, weak search] state in
                 guard let self, let search, self.browser === search else { return }
                 switch state {
-                case .ready: if self.link == nil { self.status = "寻找已配对的 Mac mini" }
+                case .ready: if self.link == nil { self.status = "正在查找接收端" }
                 case .waiting: self.status = "等待本地网络权限或网络恢复"
                 case .failed(let error):
                     self.status = "发现失败 · \(error)"
@@ -222,7 +222,7 @@ final class Session {
 
     func press() {
         guard role == .receiver, !talking else { return }
-        guard connected else { status = "尚未连接 MacBook"; return }
+        guard connected else { status = "尚未连接发送端"; return }
         do {
             finish()
             let pipe = AudioPipe()

@@ -8,13 +8,13 @@
 <key>CFBundleDisplayName</key><string>MacBook Mic</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-<key>CFBundleVersion</key><string>2</string>
-<key>CFBundleShortVersionString</key><string>1.1.0</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>1.1.1</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>仅在发送端配对后，根据接收端的按键请求采集内建麦克风并发送给配对的 Mac。</string>
+<key>NSMicrophoneUsageDescription</key><string>仅在发送端配对后，根据接收端的收音请求采集内建麦克风并发送给配对的 Mac。</string>
 <key>NSLocalNetworkUsageDescription</key><string>在局域网中查找配对的 Mac 并传输加密的麦克风音频。</string>
 <key>NSBonjourServices</key><array><string>_maclabmic._tcp</string></array>
 </dict></plist>
