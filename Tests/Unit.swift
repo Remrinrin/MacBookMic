@@ -21,6 +21,29 @@ import CoreAudio
         precondition(lease.valid(79.9) && !lease.valid(80))
         lease.end()
         precondition(!lease.valid(80))
+        for limit in [300, 1800, 0] {
+            var timed = Lease()
+            timed.limit = limit
+            timed.begin(0)
+            let end = limit == 0 ? 3600 : limit
+            for second in 1..<end { timed.renew(Double(second)) }
+            precondition(timed.valid(Double(end)-0.1))
+            precondition(timed.valid(Double(end)) == (limit == 0))
+            precondition(!timed.valid(Double(end)+2))
+        }
+        var keys = ShortcutState()
+        for mode in MicMode.allCases {
+            let first = keys.action(pressed: true, mode: mode, active: false)
+            precondition(first == (mode == .continuous ? nil : true))
+            precondition(keys.action(pressed: true, mode: mode, active: true) == nil)
+            let up = keys.action(pressed: false, mode: mode, active: true)
+            precondition(up == (mode == .hold ? false : nil))
+            if mode != .hold {
+                precondition(keys.action(pressed: true, mode: mode, active: true) == false)
+                precondition(keys.action(pressed: false, mode: mode, active: false) == nil)
+            }
+        }
+        print("PASS hold, toggle, continuous, repeats, 5/30 minute and unlimited watchdogs")
         let sample = Data(repeating: 0xA3, count: Frames.maxPCM)
         let stream = Frames.packet(.start) + Frames.packet(.pcm, sample) + Frames.packet(.stop)
         for step in [1, 2, 17, 100, 1923, 8192] {

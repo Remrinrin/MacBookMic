@@ -24,10 +24,13 @@ import Foundation
         host.press()
         waitFor("press starts capture") { mic != nil && laptop.talking }
         for _ in 0..<80 {
-            mic?.onPCM(Data(repeating: 0, count: Frames.maxPCM))
+            mic?.onPCM(Data(repeating: 1, count: Frames.maxPCM))
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
         waitFor("audio to Loopback + keepalive") { host.status == "正在接收语音" && starts == 1 }
+        precondition(host.peak > 0 && host.age != nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        precondition(host.quality == "音频停顿")
         host.release()
         waitFor("release closes capture") { !laptop.talking && mic == nil }
         host.press()

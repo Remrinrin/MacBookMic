@@ -89,7 +89,7 @@ final class Link {
     private var pending = 0
     private var closed = false
     private(set) var ready = false
-    private var lastRead = ProcessInfo.processInfo.systemUptime
+    private(set) var lastRead = ProcessInfo.processInfo.systemUptime
     var onReady: () -> Void = {}
     var onMessage: (Tag, Data) -> Void = { _,_ in }
     var onClose: () -> Void = {}

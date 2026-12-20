@@ -4,9 +4,25 @@ import AVFoundation
 
 enum Role: String { case receiver, sender }
 
-// A lost key-up cannot leave the mic open indefinitely. Only a new start can reopen it.
+enum MicMode: Int, CaseIterable {
+    case hold, toggle, continuous
+    var title: String { ["按住说话", "单击切换", "持续开启"][rawValue] }
+}
+struct ShortcutState {
+    var down = false
+    mutating func action(pressed: Bool, mode: MicMode, active: Bool) -> Bool? {
+        guard pressed != down else { return nil }
+        down = pressed
+        if mode == .hold { return pressed }
+        guard pressed, mode != .continuous || active else { return nil }
+        return !active
+    }
+}
+
+// Only a new start can reopen a timed-out mic.
 struct Lease {
     private(set) var started: TimeInterval?
+    var limit: Int = 60
     private var lastHold: TimeInterval = 0
     var active: Bool { started != nil }
     mutating func begin(_ now: TimeInterval) {
@@ -19,7 +35,7 @@ struct Lease {
     }
     func valid(_ now: TimeInterval) -> Bool {
         guard let started else { return false }
-        return now - started < 60 && now - lastHold < 1.2
+        return (limit == 0 || now - started < Double(limit)) && now - lastHold < 1.2
     }
     mutating func end() { started = nil }
 }
@@ -34,6 +50,29 @@ final class Session {
     private var timer: DispatchSourceTimer?
     private var audio: AudioPipe?
     private var lease = Lease()
+    var limit = 60
+    private(set) var peak = 0.0
+    private var previousFrame: TimeInterval?
+    private var delayedAt: TimeInterval?
+    var elapsed: Int { Int(now - (lease.started ?? now)) }
+    var age: Double? { connected ? link.map { max(0, now - $0.lastRead) } : nil }
+    var quality: String {
+        guard let age else { return "未连接" }
+        if age > 2.5 { return "响应延迟" }
+        if talking && role == .receiver {
+            guard previousFrame != nil else { return "等待音频" }
+            if now - lastPCM > 0.15 { return "音频停顿" }
+            if let delayedAt, now - delayedAt < 3 { return "音频波动" }
+            return "音频连续"
+        }
+        return "心跳正常"
+    }
+    private func meter(_ data: Data) {
+        let value = data.withUnsafeBytes { bytes in
+            bytes.bindMemory(to: Int16.self).reduce(0) { max($0, abs(Int($1))) }
+        }
+        peak = max(peak * 0.88, Double(value) / 32768)
+    }
     private var retryAfter: TimeInterval = 0
     private var lastIdle: TimeInterval = 0
     private var lastPCM: TimeInterval = 0
@@ -178,7 +217,7 @@ final class Session {
     }
 
     private var idleText: String {
-        role == .receiver ? "已连接 · 按住 ⌃⇧空格收音" : "已连接 · 麦克风关闭"
+        role == .receiver ? "已连接 · 待机" : "已连接 · 麦克风关闭"
     }
 
     func press() {
@@ -191,6 +230,7 @@ final class Session {
             try pipe.open(input: false)
             audio = pipe
             lastPCM = now
+            lease.limit = limit
             lease.begin(now)
             status = "等待麦克风启动"
             link?.send(.start)
@@ -214,6 +254,9 @@ final class Session {
         audio?.stop()
         audio = nil
         lastPCM = 0
+        previousFrame = nil
+        delayedAt = nil
+        peak = 0
     }
 
     private func audioFailed() {
@@ -227,10 +270,14 @@ final class Session {
         case (.receiver, .alive): break
         case (.receiver, .unavailable):
             finish()
-            status = "请检查 MacBook 麦克风权限和状态"
+            status = "发送端已停止，请检查时限或麦克风权限"
         case (.receiver, .pcm):
             guard talking else { return }
-            lastPCM = now
+            let time = now
+            if let previousFrame, time - previousFrame > 0.1 { delayedAt = time }
+            previousFrame = time
+            lastPCM = time
+            meter(data)
             audio?.buffer.push(data)
             if status != "正在接收语音" { status = "正在接收语音" }
         case (.sender, .start):
@@ -240,8 +287,10 @@ final class Session {
                 pipe.onError = { [weak self] in self?.audioFailed() }
                 pipe.onPCM = { [weak self] data in
                     guard let self, self.lease.valid(self.now) else { return }
+                    self.meter(data)
                     self.link?.send(.pcm, data)
                 }
+                lease.limit = limit
                 lease.begin(now)
                 try openMicrophone(pipe)
                 audio = pipe

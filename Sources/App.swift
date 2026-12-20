@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import AVFoundation
 import Carbon.HIToolbox
 import Security
@@ -46,7 +47,7 @@ final class HotKey {
     private var handler: EventHandlerRef?
     var update: (Bool) -> Void = { _ in }
 
-    func register() -> Bool {
+    func register(_ shortcut: Shortcut) -> Bool {
         var events = [kEventHotKeyPressed, kEventHotKeyReleased].map {
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
         }
@@ -59,7 +60,7 @@ final class HotKey {
         }, 2, &events, Unmanaged.passUnretained(self).toOpaque(), &handler)
         guard result == noErr else { return false }
         let id = EventHotKeyID(signature: 0x4D4C4D43, id: 1)
-        return RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | shiftKey), id, target, 0, &ref) == noErr
+        return RegisterEventHotKey(shortcut.code, shortcut.flags, id, target, 0, &ref) == noErr
     }
 
     deinit {
@@ -87,10 +88,10 @@ final class HotKey {
     }
 
     private var item: NSStatusItem!
-    private var session: Session?
+    private(set) var session: Session?
     private var key: HotKey?
-    private var shortcutOK = false
-    private var paused = false
+    private(set) var shortcutOK = false
+    private(set) var paused = false
     private var sleeping = false
     private let menu = NSMenu()
     private var line = NSMenuItem()
@@ -108,6 +109,12 @@ final class HotKey {
             center.addObserver(self, selector: #selector(wake), name: name, object: nil)
         }
         refresh()
+        #if PANEL_PREVIEW
+        session = Session(.receiver, try! Pairing())
+        shortcutOK = true
+        openPanel()
+        return
+        #endif
         do {
             if let (role, pair) = try Settings.read() { activate(role, pair) }
             else { welcome() }
@@ -123,7 +130,7 @@ final class HotKey {
     }
     private func show(_ detail: String) { alert("MacBook Mic", detail).runModal() }
 
-    private func welcome() {
+    func welcome() {
         let a = alert("这台 Mac 用来做什么？", "在 Mac mini 上接收语音，在 MacBook 上共享内建麦克风。两台电脑需要接入同一个局域网。")
         a.addButton(withTitle: "Mac mini · 接收")
         a.addButton(withTitle: "MacBook · 发送")
@@ -147,7 +154,7 @@ final class HotKey {
         } catch { show(error.localizedDescription) }
     }
 
-    @objc private func copyCode() {
+    @objc func copyCode() {
         guard let code = session?.pairing.code else { return }
         let board = NSPasteboard.general
         board.clearContents()
@@ -159,7 +166,7 @@ final class HotKey {
     }
 
     @objc private func send() {
-        let a = alert("连接 Mac mini", "粘贴接收端的配对码。配对后，对方可以按住快捷键开启这台 Mac 的内建麦克风。可随时从菜单栏暂停共享。")
+        let a = alert("连接 Mac mini", "粘贴接收端的配对码。配对后，对方可用快捷键或控制面板开启这台 Mac 的内建麦克风，直到停止或达到本机时限。可随时从菜单栏暂停共享。")
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 350, height: 26))
         field.placeholderString = "配对码"
         a.accessoryView = field
@@ -190,17 +197,110 @@ final class HotKey {
         let s = Session(role, pair)
         session = s
         s.changed = { [weak self] in self?.refresh() }
-        if role == .receiver {
-            let shortcut = HotKey()
-            shortcut.update = { [weak self] pressed in
-                guard let self, !self.paused, !self.sleeping else { return }
-                if pressed { self.session?.press() } else { self.session?.release() }
-            }
-            key = shortcut
-            shortcutOK = shortcut.register()
-        }
+        let limit = UserDefaults.standard.object(forKey: "limit") as? Int ?? 60
+        s.limit = [60,300,1800,0].contains(limit) ? limit : 60
+        installKey()
         if !sleeping { s.run() }
         refresh()
+    }
+
+    private var panel: NSWindow?
+    private var monitor: Any?
+    private var keys = ShortcutState()
+    private(set) var shortcut = Shortcut.saved
+    private(set) var mode = MicMode(rawValue: UserDefaults.standard.integer(forKey: "mode")) ?? .hold
+    var recording: Bool { monitor != nil }
+    var hint: String {
+        switch mode {
+        case .hold: return "按住快捷键说话，松开停麦。"
+        case .toggle: return "按一次开麦，再按一次停麦。"
+        case .continuous: return "从面板或菜单手动开始持续收音，快捷键仅用于停麦。"
+        }
+    }
+
+    @objc func openPanel() {
+        if panel == nil {
+            let host = NSHostingController(rootView: ControlPanel(app: self))
+            host.sizingOptions = [.preferredContentSize, .intrinsicContentSize]
+            let window = NSWindow(contentViewController: host)
+            window.title = "MacBook Mic · 控制面板"
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            window.setContentSize(host.view.fittingSize)
+            NotificationCenter.default.addObserver(self, selector: #selector(cancelRecording),
+                name: NSWindow.didResignKeyNotification, object: window)
+            panel = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        panel?.makeKeyAndOrderFront(nil)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openPanel()
+        return false
+    }
+
+    func setMode(_ value: MicMode) {
+        guard session?.talking != true else { return }
+        mode = value
+        keys = ShortcutState()
+        UserDefaults.standard.set(mode.rawValue, forKey: "mode")
+    }
+
+    private func installKey() {
+        key = nil
+        keys = ShortcutState()
+        shortcutOK = false
+        guard session?.role == .receiver, !paused, !sleeping, !recording else { return }
+        let hotkey = HotKey()
+        hotkey.update = { [weak self] pressed in
+            guard let self, let s = self.session, !self.recording, !self.paused, !self.sleeping else { return }
+            if let start = self.keys.action(pressed: pressed, mode: self.mode, active: s.talking) {
+                if start { s.press() } else { s.release() }
+            }
+        }
+        shortcutOK = hotkey.register(shortcut)
+        if shortcutOK { key = hotkey }
+    }
+
+    func replace(_ value: Shortcut) {
+        let old = shortcut
+        shortcut = value
+        installKey()
+        if shortcutOK {
+            UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: "shortcut")
+        } else {
+            shortcut = old
+            installKey()
+            show("无法注册该快捷键，已恢复原设置。请更换组合键。")
+        }
+    }
+
+    @objc private func cancelRecording() {
+        guard let monitor else { return }
+        NSEvent.removeMonitor(monitor)
+        self.monitor = nil
+        installKey()
+    }
+
+    func record() {
+        guard !recording, session?.talking == false else { return }
+        key = nil
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if event.keyCode == 53 { self.cancelRecording(); return nil }
+            guard !event.isARepeat, let binding = Shortcut(event) else { NSSound.beep(); return nil }
+            self.cancelRecording()
+            self.replace(binding)
+            return nil
+        }
+        if monitor == nil { installKey() }
+    }
+
+    @objc func switchMic() {
+        guard let s = session, !paused, !sleeping, !recording else { return }
+        if s.talking { s.release() } else if mode != .hold { s.press() }
     }
 
     private func refresh() {
@@ -211,7 +311,7 @@ final class HotKey {
         item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
         item.button?.contentTintColor = active ? .systemRed : nil
         item.button?.title = active ? (session?.role == .sender ? " 共享中" :
-            (title == "正在接收语音" ? " 收音中" : " 连接中")) : ""
+            (title == "正在接收语音" ? " 收音中" : " 连接中")) : (paused ? " 暂停" : session?.connected == true ? "" : " 离线")
         item.button?.toolTip = "MacBook Mic · " + title
     }
 
@@ -224,12 +324,19 @@ final class HotKey {
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        _ = add("控制面板…", #selector(openPanel))
+        menu.addItem(.separator())
         if let session {
             _ = add(session.role == .receiver ? "MacBook Mic · 接收端" : "MacBook Mic · 发送端")
             line = add("")
+            _ = add("已保存配对码 · " + (paused ? "暂停" : session.quality))
             refresh()
             if session.role == .receiver {
-                if !shortcutOK { _ = add("⌃⇧空格注册失败，请检查快捷键冲突") }
+                _ = add(mode.title + " · " + shortcut.label)
+                if !shortcutOK && !paused { _ = add("快捷键不可用，请在面板重新录制") }
+                if session.connected && (mode != .hold || session.talking) {
+                    _ = add(session.talking ? "停止收音" : "开始收音", #selector(switchMic))
+                }
                 if (try? Device.find(input: false)) == nil { _ = add("缺少 MacBook Mic 直通设备") }
                 _ = add("使用说明…", #selector(help))
                 _ = add("复制配对码", #selector(copyCode))
@@ -245,19 +352,22 @@ final class HotKey {
         _ = add("退出 MacBook Mic", #selector(quit))
     }
     @objc private func help() {
-        show("在 Loopback 创建 MacBook Mic，保留 Pass-Thru。将听写的麦克风来源设为它。在 Codex 输入框启动听写，按住 ⌃⇧空格，等麦克风连接后说话。松开停麦，检查文字后发送。单次最长 60 秒。")
+        show("在 Loopback 创建 MacBook Mic，保留 Pass-Thru。将听写的麦克风来源设为它。在 Codex 输入框启动听写，等麦克风连接后说话。\n\(mode.title) · \(shortcut.label)\n\(hint)")
     }
-    @objc private func toggle() {
+    @objc func toggle() {
+        cancelRecording()
         paused.toggle()
+        installKey()
         if paused { session?.shutdown() } else if !sleeping { session?.run() }
         refresh()
     }
-    @objc private func unpair() {
+    @objc func unpair() {
         let a = alert("解除这台 Mac 的配对？", "会断开当前连接并删除本机的配对码。重新设置接收端会生成新码。")
         a.addButton(withTitle: "取消")
         a.addButton(withTitle: "解除配对")
         guard a.runModal() == .alertSecondButtonReturn else { return }
         do {
+            cancelRecording()
             try Settings.remove()
             session?.shutdown()
             session = nil
@@ -266,8 +376,8 @@ final class HotKey {
             refresh()
         } catch { show(error.localizedDescription) }
     }
-    @objc private func sleep() { sleeping = true; session?.shutdown() }
-    @objc private func wake() { sleeping = false; if !paused { session?.run() } }
+    @objc private func sleep() { sleeping = true; cancelRecording(); installKey(); session?.shutdown() }
+    @objc private func wake() { sleeping = false; installKey(); if !paused { session?.run() } }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationWillTerminate(_ notification: Notification) { session?.shutdown() }
 }
